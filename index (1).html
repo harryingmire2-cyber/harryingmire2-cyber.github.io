@@ -1,0 +1,311 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon-192.png">
+<style>body{margin:0}</style>
+<title>Orb Range</title>
+<meta name="claude:search" content="A VR target shooting game. Pop glowing orbs for 60 seconds with headset controllers, a mouse or taps, and avoid the red spiked ones. Neon grid arena, like a light gun gallery.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: full-screen 3D arena, controls pinned to the bottom. Single dark look. */
+:root{--bg:#0b1030;--fg:#eef2ff;--accent:#5ef2c2;--muted:#aab3da;color-scheme:dark}
+html,body{height:100%;overflow:hidden}
+body{background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif}
+canvas{display:block;position:fixed;top:0;left:0;touch-action:none}
+#bar{position:fixed;left:0;right:0;bottom:0;display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;padding-block:16px calc(16px + env(safe-area-inset-bottom,0px));padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));pointer-events:none}
+#btns{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+button{pointer-events:auto;font:600 16px system-ui,sans-serif;padding:12px 22px;border-radius:8px;border:2px solid var(--accent);background:var(--accent);color:var(--bg);cursor:pointer}
+button#vr{background:var(--bg);color:var(--accent)}
+button:focus-visible{outline:3px solid var(--fg);outline-offset:2px}
+button:disabled{opacity:.5;cursor:default}
+#msg{color:var(--muted);margin:0;max-width:60ch}
+</style>
+<div id="bar">
+  <div id="btns"><button data-level="easy">Easy</button><button data-level="medium">Medium</button><button data-level="hard">Hard</button><button id="vr" disabled>Enter VR</button></div>
+  <p id="msg">Loading the game…</p>
+</div>
+<script type="module">
+const msg=document.getElementById('msg');
+let THREE;
+try{THREE=await import('https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js')}
+catch(e){msg.textContent='The 3D library could not load. Check your connection and reload.';throw e}
+
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth,innerHeight);
+renderer.xr.enabled=true;
+document.body.prepend(renderer.domElement);
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x0b1030);
+scene.fog=new THREE.Fog(0x2a1650,14,45);
+const camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,.05,100);
+camera.position.set(0,1.6,0);
+camera.rotation.order='YXZ';
+scene.add(new THREE.HemisphereLight(0xbfd0ff,0x201040,2.2));
+const sun=new THREE.DirectionalLight(0xffffff,1.2);sun.position.set(2,5,1);scene.add(sun);
+function paint(w,h,fn){
+  const c=document.createElement('canvas');c.width=w;c.height=h;fn(c.getContext('2d'));
+  const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;return t;
+}
+// floor: dark tiles with glowing seams, plus a ringed platform to stand on
+const tile=paint(256,256,x=>{
+  x.fillStyle='#141a45';x.fillRect(0,0,256,256);
+  x.fillStyle='#1b2257';x.fillRect(14,14,228,228);
+  x.strokeStyle='#3fd9c0';x.lineWidth=6;x.strokeRect(0,0,256,256);
+});
+tile.wrapS=tile.wrapT=THREE.RepeatWrapping;tile.repeat.set(40,40);tile.anisotropy=renderer.capabilities.getMaxAnisotropy();
+const floor=new THREE.Mesh(new THREE.CircleGeometry(40,64),new THREE.MeshBasicMaterial({map:tile}));
+floor.rotation.x=-Math.PI/2;scene.add(floor);
+function flat(geo,color,y){
+  const m=new THREE.Mesh(geo,new THREE.MeshBasicMaterial({color}));
+  m.rotation.x=-Math.PI/2;m.position.y=y;scene.add(m);
+}
+flat(new THREE.CircleGeometry(1.4,48),0x0e1236,.005);
+flat(new THREE.RingGeometry(1.4,1.5,64),0xff2bd6,.01);
+flat(new THREE.RingGeometry(.9,.93,64),0x5ef2c2,.01);
+// sky: sunset gradient, stars, moon and a city skyline
+const sky=paint(16,512,x=>{
+  const gr=x.createLinearGradient(0,0,0,512);
+  [[0,'#04061a'],[.3,'#141450'],[.43,'#4a1f78'],[.49,'#c23f8f'],[.52,'#3a1c5c'],[1,'#0b1030']].forEach(v=>gr.addColorStop(...v));
+  x.fillStyle=gr;x.fillRect(0,0,16,512);
+});
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(60,32,32),new THREE.MeshBasicMaterial({map:sky,side:THREE.BackSide,fog:false})));
+const stars=[];
+for(let i=0;i<700;i++){
+  const a=Math.random()*Math.PI*2,h=.18+Math.random()*.82,r=Math.sqrt(1-h*h);
+  stars.push(Math.cos(a)*r*55,h*55,Math.sin(a)*r*55);
+}
+const sg=new THREE.BufferGeometry();sg.setAttribute('position',new THREE.Float32BufferAttribute(stars,3));
+scene.add(new THREE.Points(sg,new THREE.PointsMaterial({color:0xffffff,size:1.6,sizeAttenuation:false,fog:false})));
+const moon=new THREE.Mesh(new THREE.CircleGeometry(4,48),new THREE.MeshBasicMaterial({color:0xffe3b0,fog:false}));
+moon.position.set(18,20,-42);moon.lookAt(0,1.6,0);scene.add(moon);
+const windows=['#5ef2c2','#ff6ad5','#ffd36a'].map(col=>paint(64,128,x=>{
+  x.fillStyle='#0c0f30';x.fillRect(0,0,64,128);x.fillStyle=col;
+  for(let i=6;i<60;i+=14)for(let j=8;j<120;j+=14)if(Math.random()<.4)x.fillRect(i,j,6,7);
+}));
+for(let i=0;i<70;i++){
+  const a=i/70*Math.PI*2,h=3+Math.random()*9,w=1.6+Math.random()*1.4,d=30+Math.random()*7;
+  const b=new THREE.Mesh(new THREE.BoxGeometry(w,h,w),new THREE.MeshBasicMaterial({map:windows[i%3],fog:false}));
+  b.position.set(Math.sin(a)*d,h/2,Math.cos(a)*d);b.rotation.y=a;scene.add(b);
+}
+for(let i=0;i<24;i++){
+  const a=i/24*Math.PI*2,h=2+(i*7%5);
+  const p=new THREE.Mesh(new THREE.BoxGeometry(.5,h,.5),new THREE.MeshStandardMaterial({color:0x2a2f78,emissive:0x141852}));
+  p.position.set(Math.sin(a)*16,h/2,Math.cos(a)*16);scene.add(p);
+}
+
+// scoreboard drawn on a canvas so it is visible inside the headset
+const cv=document.createElement('canvas');cv.width=1024;cv.height=384;
+const g=cv.getContext('2d');
+const tex=new THREE.CanvasTexture(cv);tex.colorSpace=THREE.SRGBColorSpace;
+const board=new THREE.Mesh(new THREE.PlaneGeometry(4,1.5),new THREE.MeshBasicMaterial({map:tex,transparent:true,fog:false}));
+board.position.set(0,3.9,-7);board.lookAt(0,1.6,0);scene.add(board);
+
+let playing=false,score=0,time=60,combo=0,best=0,spawnIn=0,lockUntil=0,shown='';
+const LEVELS={
+  easy:{name:'Easy',life:5,size:1.3,bad:.1,pace:1.4,max:5},
+  medium:{name:'Medium',life:3.5,size:1,bad:.18,pace:1,max:7},
+  hard:{name:'Hard',life:2.3,size:.75,bad:.28,pace:.65,max:10}
+};
+let level='medium';
+function loadBest(){try{best=+(localStorage.getItem('orbBest-'+level)??(level==='medium'&&localStorage.getItem('orbBest')))||0}catch(e){best=0}}
+loadBest();
+function draw(){
+  const key=[level,playing,score,Math.ceil(time),combo,best].join();
+  if(key===shown)return;shown=key;
+  g.clearRect(0,0,1024,384);
+  g.textAlign='center';g.fillStyle='#eef2ff';
+  if(playing){
+    g.font='bold 140px system-ui';g.fillText(score,512,170);
+    g.font='56px system-ui';g.fillText(LEVELS[level].name,512,350);g.fillStyle='#5ef2c2';
+    g.fillText(Math.ceil(time)+'s'+(combo>1?'   combo x'+Math.min(combo,5):''),512,270);
+  }else{
+    g.font='bold 110px system-ui';g.fillText(time<=0?'Score '+score:'ORB RANGE',512,140);
+    g.font='50px system-ui';g.fillStyle='#5ef2c2';
+    g.fillText('Shoot Easy, Medium or Hard',512,240);
+    g.fillStyle='#aab3da';g.fillText('Avoid red spikes.  '+(time<=0?LEVELS[level].name+' best '+best:''),512,320);
+  }
+  tex.needsUpdate=true;
+}
+
+let ac;
+function beep(f,to,d=.12,type='triangle'){
+  if(!ac)return;
+  const o=ac.createOscillator(),v=ac.createGain(),t=ac.currentTime;
+  o.type=type;o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(to,t+d);
+  v.gain.setValueAtTime(.15,t);v.gain.exponentialRampToValueAtTime(.001,t+d);
+  o.connect(v).connect(ac.destination);o.start(t);o.stop(t+d);
+}
+function audio(){try{ac=ac||new AudioContext();ac.resume()}catch(e){}}
+
+const targets=[],bits=[];
+const orbGeo=new THREE.IcosahedronGeometry(.28,2);
+const badGeo=new THREE.OctahedronGeometry(.34,0);
+const mat=(c)=>new THREE.MeshStandardMaterial({color:c,emissive:c,emissiveIntensity:.45,flatShading:true});
+const mats={orb:mat(0x5ef2c2),gold:mat(0xffcf4a),bad:mat(0xff3b5c),start:mat(0x6aa8ff)};
+function add(kind,x,y,z,mt){
+  const m=new THREE.Mesh(kind==='bad'?badGeo:orbGeo,mt||mats[kind]);
+  const L=LEVELS[level];
+  m.position.set(x,y,z);
+  if(kind!=='start')m.scale.setScalar(L.size*(kind==='gold'?.65:1));
+  m.userData={kind,age:0,life:kind==='gold'?L.life*.6:L.life,y,phase:Math.random()*6,size:m.scale.x};
+  scene.add(m);targets.push(m);
+  return m;
+}
+const startMats={easy:mats.orb,medium:mats.start,hard:mat(0xb56bff)};
+function label(text){
+  const c=document.createElement('canvas');c.width=256;c.height=80;
+  const x=c.getContext('2d');x.font='bold 56px system-ui';x.textAlign='center';x.textBaseline='middle';x.fillStyle='#eef2ff';x.fillText(text,128,40);
+  const map=new THREE.CanvasTexture(c);map.colorSpace=THREE.SRGBColorSpace;
+  const sp=new THREE.Sprite(new THREE.SpriteMaterial({map,fog:false}));sp.scale.set(.9,.28,1);sp.position.y=.52;
+  return sp;
+}
+function menu(){
+  Object.keys(LEVELS).forEach((k,i)=>{
+    const m=add('start',(i-1)*1.3,1.6,-3.5,startMats[k]);
+    m.userData.level=k;m.add(label(LEVELS[k].name));
+  });
+}
+function spawn(){
+  const L=LEVELS[level],r=Math.random(),kind=r<L.bad?'bad':r<L.bad+.1?'gold':'orb';
+  const a=(Math.random()-.5)*Math.PI*.8,d=4+Math.random()*4;
+  add(kind,Math.sin(a)*d,.8+Math.random()*1.8,-Math.cos(a)*d);
+}
+function clear(){targets.splice(0).forEach(t=>scene.remove(t))}
+function start(pick){audio();clear();level=pick;loadBest();playing=true;score=0;combo=0;time=60;spawnIn=0;beep(300,900,.3)}
+function end(){
+  playing=false;time=0;clear();lockUntil=performance.now()+1500;
+  best=Math.max(best,score);try{localStorage.setItem('orbBest-'+level,best)}catch(e){}
+  menu();beep(700,150,.6);
+}
+function burst(pos,m){
+  for(let i=0;i<14;i++){
+    const b=new THREE.Mesh(new THREE.TetrahedronGeometry(.07),m);
+    b.position.copy(pos);
+    b.userData={v:new THREE.Vector3().randomDirection().multiplyScalar(2+Math.random()*2),t:.6};
+    scene.add(b);bits.push(b);
+  }
+}
+const ray=new THREE.Raycaster();
+const beams=[];
+const beamGeo=new THREE.CylinderGeometry(1,1,1,8,1,true).rotateX(Math.PI/2);
+function laser(from,to){
+  const beam=new THREE.Group();
+  for(const [color,r,o] of [[0xffffff,.01,1],[0xff2bd6,.035,.75]]){
+    const m=new THREE.Mesh(beamGeo,new THREE.MeshBasicMaterial({color,transparent:true,opacity:o,blending:THREE.AdditiveBlending,depthWrite:false,fog:false}));
+    m.scale.set(r,r,from.distanceTo(to));m.userData.o=o;beam.add(m);
+  }
+  beam.position.lerpVectors(from,to,.5);beam.lookAt(to);
+  beam.userData.t=.25;beam.userData.end=to.clone();scene.add(beam);beams.push(beam);
+}
+function shoot(from){
+  audio();
+  const hit=ray.intersectObjects(targets,false)[0];
+  beep(1800,120,.18,'sawtooth');
+  laser(from,hit?hit.point:ray.ray.at(30,new THREE.Vector3()));
+  if(!hit){combo=0;return false}
+  const t=hit.object,k=t.userData.kind;
+  if(k==='start'){if(performance.now()<lockUntil)return false;burst(t.position,t.material);start(t.userData.level);return true}
+  burst(t.position,t.material);scene.remove(t);targets.splice(targets.indexOf(t),1);
+  if(k==='bad'){score=Math.max(0,score-30);combo=0;beep(180,60,.35,'sawtooth')}
+  else{combo++;score+=(k==='gold'?50:10)*Math.min(combo,5);beep(500,k==='gold'?1800:1200,.15)}
+  return true;
+}
+
+// VR controllers
+const m4=new THREE.Matrix4();
+for(let i=0;i<2;i++){
+  const c=renderer.xr.getController(i);
+  const line=new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3(0,0,-6)]),new THREE.LineBasicMaterial({color:0x5ef2c2}));
+  const gun=new THREE.Mesh(new THREE.BoxGeometry(.04,.05,.16),mat(0x6aa8ff));
+  c.add(line,gun);scene.add(c);
+  c.addEventListener('connected',e=>c.userData.pad=e.data.gamepad);
+  c.addEventListener('selectstart',()=>{
+    c.updateMatrixWorld();m4.extractRotation(c.matrixWorld);
+    ray.ray.origin.setFromMatrixPosition(c.matrixWorld);
+    ray.ray.direction.set(0,0,-1).applyMatrix4(m4);
+    const hit=shoot(c.localToWorld(new THREE.Vector3(0,0,-.09)));
+    c.userData.pad?.hapticActuators?.[0]?.pulse?.(hit?.8:.25,hit?80:30);
+  });
+}
+
+// mouse and touch: tap to shoot, drag to look
+const el=renderer.domElement;let down=null;
+el.addEventListener('pointerdown',e=>{down={x:e.clientX,y:e.clientY,px:e.clientX,py:e.clientY,moved:false};el.setPointerCapture(e.pointerId)});
+el.addEventListener('pointermove',e=>{
+  if(!down)return;
+  if(Math.hypot(e.clientX-down.x,e.clientY-down.y)>8)down.moved=true;
+  if(down.moved){
+    camera.rotation.y+=(e.clientX-down.px)*.004;
+    camera.rotation.x=Math.max(-1,Math.min(1,camera.rotation.x+(e.clientY-down.py)*.004));
+  }
+  down.px=e.clientX;down.py=e.clientY;
+});
+el.addEventListener('pointerup',e=>{
+  if(down&&!down.moved&&!renderer.xr.isPresenting){
+    camera.updateMatrixWorld();
+    ray.setFromCamera({x:e.clientX/innerWidth*2-1,y:-(e.clientY/innerHeight)*2+1},camera);
+    // two blasters just below the view
+    shoot(camera.localToWorld(new THREE.Vector3(-.25,-.22,-.45)));
+    laser(camera.localToWorld(new THREE.Vector3(.25,-.22,-.45)),beams[beams.length-1].userData.end);
+  }
+  down=null;
+});
+el.addEventListener('pointercancel',()=>down=null);
+addEventListener('resize',()=>{if(renderer.xr.isPresenting)return;camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+document.querySelectorAll('[data-level]').forEach(b=>b.onclick=()=>start(b.dataset.level));
+
+const vr=document.getElementById('vr');
+const help='Click or tap orbs to shoot. Drag to look around.';
+const blocked='VR is not available on this page. Open the game file in your headset browser from an https address. ';
+msg.textContent=help;
+if(navigator.xr){
+  navigator.xr.isSessionSupported('immersive-vr').then(ok=>{
+    if(ok)vr.disabled=false;else msg.textContent='No VR headset found. '+help;
+  }).catch(()=>msg.textContent=blocked+help);
+}else msg.textContent='This browser has no VR support. '+help;
+vr.onclick=async()=>{
+  audio();
+  try{
+    const s=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor']});
+    await renderer.xr.setSession(s);
+    s.addEventListener('end',()=>{camera.position.set(0,1.6,0);camera.rotation.set(0,0,0);camera.fov=70;camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+  }catch(e){msg.textContent=blocked+help}
+};
+
+menu();
+const clock=new THREE.Clock();
+renderer.setAnimationLoop(()=>{
+  const xs=renderer.xr.getSession();
+  // freeze the round while the headset menu is open
+  const dt=xs&&xs.visibilityState!=='visible'?(clock.getDelta(),0):Math.min(clock.getDelta(),.05);
+  if(playing){
+    time-=dt;spawnIn-=dt;
+    if(spawnIn<=0&&targets.length<LEVELS[level].max){spawn();spawnIn=(.35+.6*(time/60))*LEVELS[level].pace}
+    if(time<=0)end();
+  }
+  for(let i=targets.length-1;i>=0;i--){
+    const t=targets[i],u=t.userData;u.age+=dt;
+    t.rotation.y+=dt*(u.kind==='bad'?3:1);
+    t.position.y=u.y+Math.sin(u.age*2+u.phase)*.15;
+    if(u.kind!=='start'){
+      const left=u.life-u.age;
+      t.scale.setScalar(u.size*Math.max(.01,Math.min(1,u.age*6,left*2)));
+      if(left<=0){scene.remove(t);targets.splice(i,1);if(u.kind!=='bad')combo=0}
+    }
+  }
+  for(let i=bits.length-1;i>=0;i--){
+    const b=bits[i],u=b.userData;u.t-=dt;u.v.y-=5*dt;
+    b.position.addScaledVector(u.v,dt);b.scale.setScalar(Math.max(.01,u.t/.6));
+    if(u.t<=0){scene.remove(b);b.geometry.dispose();bits.splice(i,1)}
+  }
+  for(let i=beams.length-1;i>=0;i--){
+    const b=beams[i];b.userData.t-=dt;
+    b.children.forEach(m=>m.material.opacity=m.userData.o*Math.max(0,b.userData.t/.25));
+    if(b.userData.t<=0){scene.remove(b);b.children.forEach(m=>m.material.dispose());beams.splice(i,1)}
+  }
+  draw();
+  renderer.render(scene,camera);
+});
+</script>
