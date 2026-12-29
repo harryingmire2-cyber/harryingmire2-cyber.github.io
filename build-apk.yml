@@ -1,0 +1,120 @@
+name: Build APK
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      BUBBLEWRAP_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      BUBBLEWRAP_KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+    steps:
+      - name: Safety checks
+        run: |
+          if [ "${{ github.event.repository.private }}" != "true" ]; then
+            echo "::error::This repository must be PRIVATE, because it stores your signing key."; exit 1
+          fi
+          if [ ${#BUBBLEWRAP_KEYSTORE_PASSWORD} -lt 8 ]; then
+            echo "::error::Add a secret named KEYSTORE_PASSWORD with at least 8 characters."; exit 1
+          fi
+
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Make the signing key (first run only)
+        run: |
+          if [ ! -f android.keystore ]; then
+            keytool -genkeypair -keystore android.keystore -alias android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Orb Range" \
+              -storepass "$BUBBLEWRAP_KEYSTORE_PASSWORD" -keypass "$BUBBLEWRAP_KEY_PASSWORD"
+            git config user.name "github-actions"
+            git config user.email "github-actions@users.noreply.github.com"
+            git add android.keystore
+            git commit -m "Add signing key"
+            git push
+          fi
+
+      - name: Set up Android tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0" "platforms;android-34" > /dev/null || true
+          test -d "$ANDROID_HOME/build-tools/34.0.0"
+          [ -e "$ANDROID_HOME/bin" ] || sudo ln -s "$ANDROID_HOME/cmdline-tools/latest/bin" "$ANDROID_HOME/bin"
+          mkdir -p ~/.bubblewrap
+          echo "{\"jdkPath\":\"$JAVA_HOME\",\"androidSdkPath\":\"$ANDROID_HOME\"}" > ~/.bubblewrap/config.json
+          npm install --global @meta-quest/bubblewrap-cli@1.24.1
+          pip install pillow
+
+      - name: Make the icon and app settings
+        run: |
+          mkdir -p build/web
+          cp android.keystore build/
+          cat > build/make.py <<'EOF'
+          import json, os
+          from PIL import Image, ImageDraw
+          im = Image.new('RGB', (1024, 1024), '#0b1030')
+          d = ImageDraw.Draw(im)
+          d.line([(230, 860), (500, 540)], fill='#ff2bd6', width=56)
+          d.line([(235, 855), (500, 540)], fill='#ffffff', width=16)
+          d.ellipse([350, 230, 780, 660], fill='#5ef2c2')
+          d.ellipse([430, 290, 560, 400], fill='#c9fff0')
+          im.resize((512, 512)).save('build/web/icon-512.png')
+          run = int(os.environ['GITHUB_RUN_NUMBER'])
+          host = 'harryingmire2-cyber.github.io'
+          icon = 'http://localhost:8000/icon-512.png'
+          json.dump({
+              "packageId": "io.github.harryingmire2cyber.orbrange",
+              "applicationId": "1562089723657256",
+              "host": host,
+              "name": "Orb Range",
+              "launcherName": "Orb Range",
+              "display": "standalone",
+              "orientation": "landscape",
+              "themeColor": "#0b1030",
+              "navigationColor": "#0b1030",
+              "backgroundColor": "#0b1030",
+              "enableNotifications": False,
+              "startUrl": "/",
+              "iconUrl": icon,
+              "maskableIconUrl": icon,
+              "splashScreenFadeOutDuration": 300,
+              "signingKey": {"path": "./android.keystore", "alias": "android"},
+              "appVersionCode": run,
+              "appVersion": str(run),
+              "fullScopeUrl": "https://" + host + "/",
+              "minSdkVersion": 23,
+              "isMetaQuest": True,
+              "horizonOSAppMode": "immersive"
+          }, open('build/twa-manifest.json', 'w'), indent=2)
+          EOF
+          python3 build/make.py
+
+      - name: Build the APK
+        run: |
+          python3 -m http.server 8000 --directory build/web > /dev/null 2>&1 &
+          sleep 2
+          cd build
+          bubblewrap update --skipVersionUpgrade
+          sed -i -E 's/targetSdk(Version)? [0-9]+/targetSdk\1 34/' app/build.gradle
+          sed -i 's/jcenter()/mavenCentral()/g' build.gradle
+          bubblewrap build --skipPwaValidation
+          cp app-release-signed.apk ../orb-range.apk
+
+      - name: Make the website link file
+        run: |
+          FP=$(keytool -list -v -keystore android.keystore -alias android -storepass "$BUBBLEWRAP_KEYSTORE_PASSWORD" | grep -m1 'SHA256:' | awk '{print $2}')
+          printf '[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"android_app","package_name":"io.github.harryingmire2cyber.orbrange","sha256_cert_fingerprints":["%s"]}}]\n' "$FP" > assetlinks.json
+
+      - name: Put the files on the Releases page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          { echo "Paste this into .well-known/assetlinks.json in your website repository:"; echo; echo '```'; cat assetlinks.json; echo '```'; } > notes.md
+          gh release create "v$GITHUB_RUN_NUMBER" orb-range.apk assetlinks.json --title "Orb Range build $GITHUB_RUN_NUMBER" --notes-file notes.md
